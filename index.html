@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Digital Media Dashboard</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0d1117; /* Dark background */
+        }
+        /* Custom scrollbar for notes */
+        textarea::-webkit-scrollbar {
+            width: 8px;
+        }
+        textarea::-webkit-scrollbar-thumb {
+            background-color: #3f83f8;
+            border-radius: 4px;
+        }
+        .card {
+            background-color: #161b22;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+        }
+    </style>
+</head>
+<body class="p-4 md:p-8 min-h-screen text-gray-100">
+
+    <div id="app" class="max-w-7xl mx-auto">
+        <header class="mb-8">
+            <h1 class="text-3xl font-extrabold text-blue-400">Media Center Dashboard</h1>
+            <p class="text-sm text-gray-400">Time, Notes, and Media Playback in one spot.</p>
+        </header>
+
+        <!-- Main Grid Layout -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+
+            <!-- Left Column: Clock & Notes -->
+            <div class="lg:col-span-1 space-y-6">
+
+                <!-- 1. Digital Clock -->
+                <div class="card p-6 rounded-xl border border-gray-700">
+                    <h2 class="text-xl font-semibold mb-3 text-gray-300">Digital Clock</h2>
+                    <div id="clockDisplay" class="text-6xl md:text-7xl font-mono font-bold text-green-400">00:00:00</div>
+                    <div id="dateDisplay" class="text-lg text-gray-400 mt-1">Date</div>
+                </div>
+
+                <!-- 2. Notes Application (Firestore Persistent) -->
+                <div class="card p-6 rounded-xl border border-gray-700 h-96 flex flex-col">
+                    <h2 class="text-xl font-semibold mb-3 text-gray-300 flex justify-between items-center">
+                        Persistent Notes
+                        <span id="saveStatus" class="text-xs text-gray-500 italic">...Initializing</span>
+                    </h2>
+                    <textarea id="notesArea" placeholder="Start typing your notes here. They save automatically."
+                        class="flex-grow w-full p-3 bg-gray-800 rounded-lg text-gray-100 border border-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 transition resize-none"></textarea>
+                    <p class="text-xs text-gray-500 mt-2">User ID: <span id="userIdDisplay" class="font-mono text-xs"></span></p>
+                </div>
+            </div>
+
+            <!-- Right Column: Media Viewer -->
+            <div class="lg:col-span-2 space-y-6">
+
+                <!-- 3. MP4 Video Viewer -->
+                <div class="card p-6 rounded-xl border border-gray-700">
+                    <h2 class="text-xl font-semibold mb-4 text-gray-300">MP4 Video Viewer (Local File Upload)</h2>
+                    <!-- Changed from type="url" to type="file" and added accept attribute -->
+                    <input type="file" id="videoFileInput" accept="video/mp4"
+                           class="w-full p-3 mb-4 bg-gray-800 rounded-lg border border-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-100">
+                    <video id="videoPlayer" controls class="w-full rounded-lg bg-black aspect-video"
+                           poster="https://placehold.co/800x450/1f2937/ffffff?text=Video+Placeholder&font=inter"
+                           onerror="this.poster='https://placehold.co/800x450/dc2626/ffffff?text=Video+Load+Error&font=inter'; this.style.display='none'; document.getElementById('videoError').textContent='Failed to load video. Check the file or URL.';">
+                        Your browser does not support the video tag.
+                    </video>
+                    <p id="videoError" class="text-red-400 text-sm mt-2"></p>
+                </div>
+
+                <!-- 4. MP3 Audio Player -->
+                <div class="card p-6 rounded-xl border border-gray-700">
+                    <h2 class="text-xl font-semibold mb-4 text-gray-300">MP3 Audio Player (Local File Upload)</h2>
+                    <!-- Changed from type="url" to type="file" and added accept attribute -->
+                    <input type="file" id="audioFileInput" accept="audio/mp3"
+                           class="w-full p-3 mb-4 bg-gray-800 rounded-lg border border-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-100">
+                    <audio id="audioPlayer" controls class="w-full rounded-lg bg-gray-700">
+                        Your browser does not support the audio element.
+                    </audio>
+                </div>
+
+            </div>
+        </div>
+
+    </div>
+
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot, updateDoc, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Enable debug logs for Firestore
+        // setLogLevel('debug');
+
+        // --- Global Variables ---
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-media-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db, auth, userId = null;
+        let isAuthReady = false;
+
+        // --- Utility Functions ---
+
+        /**
+         * Debounce function to limit the rate of function execution.
+         * @param {Function} func The function to debounce.
+         * @param {number} delay The delay in milliseconds.
+         */
+        const debounce = (func, delay) => {
+            let timeout;
+            return (...args) => {
+                clearTimeout(timeout);
+                timeout = setTimeout(() => func.apply(this, args), delay);
+            };
+        };
+
+
+        // --- Firestore Initialization and Authentication ---
+
+        /**
+         * Initializes Firebase and authenticates the user.
+         */
+        async function initializeFirebase() {
+            try {
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                // Authenticate the user
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                // Listen for auth state changes
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        document.getElementById('userIdDisplay').textContent = userId;
+                    } else {
+                        // This case is unlikely due to auto-sign-in, but handle it defensively
+                        userId = crypto.randomUUID();
+                        document.getElementById('userIdDisplay').textContent = `Anon (${userId.substring(0, 8)}...)`;
+                    }
+                    isAuthReady = true;
+                    // Once auth is ready, set up the notes listener
+                    setupNotesListener();
+                });
+
+            } catch (error) {
+                console.error("Firebase Initialization or Auth Error:", error);
+                document.getElementById('saveStatus').textContent = `Error: ${error.message}`;
+            }
+        }
+
+        // --- Notes Application Logic ---
+
+        const notesArea = document.getElementById('notesArea');
+        const saveStatus = document.getElementById('saveStatus');
+
+        /**
+         * Saves the current note content to Firestore.
+         */
+        async function saveNoteToFirestore() {
+            if (!db || !userId) {
+                console.warn("Firestore not ready or user not authenticated.");
+                return;
+            }
+
+            const noteContent = notesArea.value;
+            const noteRef = doc(db, 'artifacts', appId, 'users', userId, 'scratchpad', 'main_note');
+
+            try {
+                saveStatus.textContent = 'Saving...';
+                await setDoc(noteRef, { content: noteContent, timestamp: Date.now() }, { merge: true });
+                saveStatus.textContent = 'Saved!';
+            } catch (e) {
+                console.error("Error saving document: ", e);
+                saveStatus.textContent = 'Save Failed!';
+            }
+        }
+
+        // Debounce the save function to prevent excessive writes
+        const debouncedSave = debounce(saveNoteToFirestore, 1000);
+
+        /**
+         * Sets up the real-time listener for the user's main note.
+         */
+        function setupNotesListener() {
+            if (!isAuthReady || !userId) return;
+
+            const noteRef = doc(db, 'artifacts', appId, 'users', userId, 'scratchpad', 'main_note');
+
+            onSnapshot(noteRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    // Only update the textarea if the content has changed to prevent cursor jumps
+                    if (notesArea.value !== data.content) {
+                        notesArea.value = data.content;
+                    }
+                    saveStatus.textContent = 'Loaded!';
+                } else {
+                    // Create a placeholder if the document doesn't exist yet
+                    notesArea.value = "Welcome! Your notes will save here automatically.";
+                    saveStatus.textContent = 'Ready!';
+                    // Ensure the document exists on first type
+                    setDoc(noteRef, { content: notesArea.value, timestamp: Date.now() }, { merge: true });
+                }
+            }, (error) => {
+                console.error("Error setting up notes listener:", error);
+                saveStatus.textContent = 'Listener Error!';
+            });
+
+            // Attach the debounced save function to the textarea input event
+            notesArea.addEventListener('input', () => {
+                saveStatus.textContent = 'Typing...';
+                debouncedSave();
+            });
+        }
+
+
+        // --- Digital Clock Logic ---
+
+        /**
+         * Updates the digital clock display.
+         */
+        function updateClock() {
+            const now = new Date();
+            const timeOptions = { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false };
+            const dateOptions = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
+
+            const timeString = now.toLocaleTimeString('en-US', timeOptions);
+            const dateString = now.toLocaleDateString('en-US', dateOptions);
+
+            document.getElementById('clockDisplay').textContent = timeString;
+            document.getElementById('dateDisplay').textContent = dateString;
+        }
+
+
+        // --- Media Player Logic ---
+
+        // Updated variable names to reflect file inputs
+        const videoFileInput = document.getElementById('videoFileInput');
+        const videoPlayer = document.getElementById('videoPlayer');
+        const videoError = document.getElementById('videoError');
+
+        const audioFileInput = document.getElementById('audioFileInput');
+        const audioPlayer = document.getElementById('audioPlayer');
+
+        /**
+         * Handles updating the media source when a file is selected.
+         * @param {HTMLInputElement} inputElement The file input field.
+         * @param {HTMLMediaElement} mediaElement The audio or video element.
+         */
+        function handleMediaChange(inputElement, mediaElement, mediaType) {
+            const file = inputElement.files[0];
+            
+            // Clean up previous object URL if one exists to free up memory
+            if (mediaElement.src && mediaElement.src.startsWith('blob:')) {
+                URL.revokeObjectURL(mediaElement.src);
+            }
+            
+            if (file) {
+                // Create a temporary URL for the file object that the browser can play
+                const fileUrl = URL.createObjectURL(file);
+                mediaElement.src = fileUrl;
+                mediaElement.load();
+                
+                if (mediaType === 'video') {
+                    videoError.textContent = '';
+                    videoPlayer.style.display = 'block';
+                }
+            } else {
+                mediaElement.removeAttribute('src');
+                mediaElement.load();
+                
+                if (mediaType === 'video') {
+                    videoPlayer.style.display = 'block';
+                    videoError.textContent = 'Select a valid file to play media.';
+                }
+            }
+        }
+
+        // Attach listeners to media inputs (now file inputs)
+        videoFileInput.addEventListener('change', () => handleMediaChange(videoFileInput, videoPlayer, 'video'));
+        audioFileInput.addEventListener('change', () => handleMediaChange(audioFileInput, audioPlayer, 'audio'));
+
+        // Handle video loading errors explicitly
+        videoPlayer.addEventListener('error', (e) => {
+            console.error("Video playback error:", e);
+            videoError.textContent = 'Failed to load video. Ensure the file is a correct MP4 format.';
+            videoPlayer.style.display = 'none';
+        });
+
+
+        // --- Initial Setup ---
+
+        window.onload = function() {
+            // 1. Initialize Firebase and Authentication
+            initializeFirebase();
+
+            // 2. Start the clock
+            updateClock();
+            setInterval(updateClock, 1000);
+            
+            // 3. Media cleanup (Important for file inputs)
+            if (videoPlayer.src && videoPlayer.src.startsWith('blob:')) { URL.revokeObjectURL(videoPlayer.src); }
+            if (audioPlayer.src && audioPlayer.src.startsWith('blob:')) { URL.revokeObjectURL(audioPlayer.src); }
+            videoPlayer.removeAttribute('src');
+            audioPlayer.removeAttribute('src');
+        };
+
+    </script>
+</body>
+</html>
